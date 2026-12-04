@@ -25,6 +25,10 @@ resolved last, given the far part). The decoder starts from x_t (C_{-1} = x_t). 
 each layer's update is scaled by (1 - t_c), so the last layer's curve is x1_hat = x_t + (1 - t) v and a clean control
 point stays put; "x1": the replica's free update (on the CPU overfit it moved nearly clean inputs away from the lane).
 Every layer is supervised on x1_hat as the replica.
+Rollout (flow_cfg.p_rollout, match "prediction" only): in that share of batches the training state is not built from
+the GT but taken from the sampler itself: from x0, j ~ U{1 .. steps - 1} no-gradient sampler steps, t = the schedule's
+after step j. Every query, paired or not, is then trained in the states the test puts it in (the interpolation alone
+keeps unpaired queries at x0, and its noise levels rarely hit the schedule's).
 The decoder is told each reference point's noise level tau(s) = sum_c B_c(s) t_c (Bernstein weights of the point's
 curve parameter s): a sine embedding of tau through an MLP is added to the position encoding (zero-initialized last
 layer), and a per-layer linear map of it adds a bias per head to that reference point's curve-attention logits
@@ -36,13 +40,14 @@ done at step 2, near end at step 3), t linear in the step before that; "shared":
 
 Idea 3, guidance from a weak branch. guide_cfg.weak trains weak branches into the same network (condition dropout):
 "encoder_skip" (with probability p_encoder_skip a training batch reads the projected backbone tokens instead of the
-encoder's: the autoguidance-style weak model, backbone-only features); "near_drop" (with probability p_near_drop a
-query's curve attention ignores its reference points with s < near_frac, the near field: it can only extrapolate from
-the far part); "both"; None. At test, guide_cfg.scale w > 0 runs the decoder twice per step (strong and
+encoder's: the autoguidance-style weak model, backbone-only features); "near_drop" (with probability p_near_drop an
+image's queries all ignore their reference points with s < near_frac in curve attention, the near field: they can only
+extrapolate from the far part; per image, as the test's weak branch, so no query reads the near field through another
+query's self-attention); "both"; None. At test, guide_cfg.scale w > 0 runs the decoder twice per step (strong and
 guide_cfg.test_weak) and uses x1 = x1_strong + w (x1_strong - x1_weak) on the control points still moving (t < 1); the
 score is the strong branch's. w = 0 (default) is the plain sampler.
 
-Logs: match_frac (the replica's, on predictions), couple_frac (GT lanes with a start, 1 while N >= G), ciou, pos_prob, neg_prob, t_mean, t_near, t_far, enc_skip (share of
+Logs: rollout (1 in rollout batches), match_frac (the replica's, on predictions), couple_frac (GT lanes with a start, 1 while N >= G), ciou, pos_prob, neg_prob, t_mean, t_near, t_far, enc_skip (share of
 weak-token batches), near_drop (share of queries)."""
 import math
 
@@ -84,9 +89,9 @@ class LanePrior(nn.Module):
 
     def __init__(self, mu, chol, weights):
         super().__init__()
-        self.register_buffer("mu", mu.float(), persistent=False)
-        self.register_buffer("chol", chol.float(), persistent=False)
-        self.register_buffer("weights", weights.float(), persistent=False)
+        self.register_buffer("mu", mu.float())                          # saved with the checkpoint
+        self.register_buffer("chol", chol.float())
+        self.register_buffer("weights", weights.float())
 
     @classmethod
     def from_file(cls, path, num):
@@ -103,9 +108,11 @@ class LanePrior(nn.Module):
         num = mu.shape[0]
         return cls(mu, sigma * torch.eye(8)[None].repeat(num, 1, 1), torch.full((num,), 1.0 / num))
 
-    def sample(self, batch_size, scale=1.0, generator=None):
+    def sample(self, batch_size, scale=1.0, generator=None, shared=False):
+        """[B, N, 4, 2]; shared: one noise draw for every image (test: a result does not depend on the batch)."""
         num = self.mu.shape[0]
-        z = torch.randn((batch_size, num, 8, 1), generator=generator, device=self.mu.device)
+        z = torch.randn((1 if shared else batch_size, num, 8, 1), generator=generator, device=self.mu.device)
+        z = z.expand(batch_size, -1, -1, -1)
         noise = torch.matmul(self.chol, z).squeeze(-1).view(batch_size, num, 4, 2)
         return self.mu[None] + float(scale) * noise
 
@@ -163,18 +170,19 @@ class FlowLayer(BezierFormerLayer):
 class FlowLaneHead(BezierFormerHead):
     """The replica head as a rectified-flow sampler (module docstring). Extra config, all keys optional:
     flow_cfg: prior_file (None: the fan prior), prior_sigma (0.05, fan prior's std, normalized units), prior_scale (1.0,
-    x the prior noise in training), couple_points (20), match ("prediction" | "coupling"), param ("velocity" | "x1"),
+    x the prior noise in training), couple_points (20), p_rollout (0.5), match ("prediction" | "coupling"), param ("velocity" | "x1"),
     time_patterns (dict(start=0.3, shared=0.3, independent=0.1, near_last=0.3)), far_min (0.7), t_power (1.0: shared / independent t = u ** t_power, u ~ U(0, 1);
     > 1 puts more training on the noisy end), steps (3), schedule ("rolling" | "shared"), finish_steps ((3, 3, 2, 2), control
     points 0 (near end) .. 3), sample_scale (1.0, x the prior noise at test), sample_seed (0).
-    guide_cfg: weak ("both" | "encoder_skip" | "near_drop" | None), p_encoder_skip (0.1), p_near_drop (0.1),
+    guide_cfg: weak ("both" | "encoder_skip" | "near_drop" | None), p_encoder_skip (0.1), p_near_drop (0.1, per image),
     near_frac (0.3: reference points with s < near_frac are the near field), scale (0.0, w at test), test_weak
     ("encoder_skip" | "near_drop")."""
 
     def __init__(self, flow_cfg=None, guide_cfg=None, **kwargs):
         fc, gc = dict(flow_cfg or {}), dict(guide_cfg or {})
         for name, cfg, known in (
-                ("flow_cfg", fc, {"prior_file", "prior_sigma", "prior_scale", "couple_points", "match", "param", "time_patterns",
+                ("flow_cfg", fc, {"prior_file", "prior_sigma", "prior_scale", "couple_points", "match", "param", "p_rollout",
+                                  "time_patterns",
                                   "far_min", "t_power", "steps", "schedule", "finish_steps", "sample_scale",
                                   "sample_seed"}),
                 ("guide_cfg", gc, {"weak", "p_encoder_skip", "p_near_drop", "near_frac", "scale", "test_weak"})):
@@ -209,6 +217,7 @@ class FlowLaneHead(BezierFormerHead):
         self.prior_scale = float(fc.get("prior_scale", 1.0))
         self.couple_points = int(fc.get("couple_points", 20))
         self.match = str(fc.get("match", "prediction"))
+        self.p_rollout = float(fc.get("p_rollout", 0.5))
         self.param = str(fc.get("param", "velocity"))
         if self.param not in ("velocity", "x1"):
             raise ValueError("FlowLaneHead flow_cfg.param: 'velocity' | 'x1'")
@@ -228,7 +237,7 @@ class FlowLaneHead(BezierFormerHead):
         self.sample_seed = int(fc.get("sample_seed", 0))
         if (self.steps < 1 or self.schedule not in ("rolling", "shared") or len(self.finish_steps) != 4
                 or min(self.finish_steps) < 1 or not 0.0 <= self.far_min < 1.0 or self.couple_points < 2
-                or self.t_power <= 0):
+                or self.t_power <= 0 or not 0.0 <= self.p_rollout <= 1.0):
             raise ValueError("FlowLaneHead flow_cfg: steps >= 1; schedule 'rolling' | 'shared'; finish_steps 4 ints "
                              ">= 1; 0 <= far_min < 1; couple_points >= 2")
         fan = self.fan_lines(self.num_queries)
@@ -319,6 +328,23 @@ class FlowLaneHead(BezierFormerHead):
                            device=self.t_ref.device)
         return (step / fin).clamp(max=1.0)
 
+    @staticmethod
+    def euler(x, t, t_new, x1):
+        """One Euler step on the endpoint estimate x1, per control point: x += (t_new - t) / (1 - t) (x1 - x) where
+        t < 1. Returns (x, t)."""
+        moving = t < 1.0
+        frac = ((t_new - t) / (1.0 - t).clamp_min(1e-6)).clamp(0.0, 1.0)
+        return torch.where(moving[..., None], x + frac[..., None] * (x1 - x), x), torch.maximum(t, t_new)
+
+    @torch.no_grad()
+    def rollout(self, x, tokens, maps, frame, steps):
+        """The sampler's first `steps` steps (no guidance, no gradient) from x at t = 0: its states (x, t)."""
+        t = torch.zeros(*x.shape[:2], 4, device=x.device)
+        for j in range(1, steps + 1):
+            x1 = self._decode(x, t, tokens, maps, frame)[1][-1]
+            x, t = self.euler(x, t, self.schedule_t(j)[None, None].expand_as(t), x1)
+        return x, t
+
     @torch.no_grad()
     def sample(self, feats, scale=None, steps=None, weak=None, return_path=False):
         """Test-time sampler (module docstring). Returns dict(logits=[logit], cps=[x]) (+ path: the states)."""
@@ -326,7 +352,7 @@ class FlowLaneHead(BezierFormerHead):
         batch_size = enc.shape[0]
         gen = torch.Generator(device=enc.device)
         gen.manual_seed(self.sample_seed)
-        x = self.prior.sample(batch_size, self.sample_scale, gen)
+        x = self.prior.sample(batch_size, self.sample_scale, gen, shared=True)
         t = torch.zeros(batch_size, self.num_queries, 4, device=enc.device)
         w = self.guide_scale if scale is None else float(scale)
         weak = self.test_weak if weak is None else weak
@@ -347,9 +373,7 @@ class FlowLaneHead(BezierFormerHead):
                         rows = torch.ones(batch_size, self.num_queries, dtype=torch.bool, device=x.device)
                         x1_w = self._decode(x, t, enc, maps, frame, self._near_mask(rows))[1][-1]
                     x1 = torch.where(moving[..., None], x1 + w * (x1 - x1_w), x1)
-                frac = ((t_new - t) / (1.0 - t).clamp_min(1e-6)).clamp(0.0, 1.0)
-                x = torch.where(moving[..., None], x + frac[..., None] * (x1 - x), x)
-                t = torch.maximum(t, t_new)
+                x, t = self.euler(x, t, t_new, x1)
                 path.append(x)
         finally:
             self.steps = steps_saved
@@ -426,11 +450,19 @@ class FlowLaneHead(BezierFormerHead):
                 y[b, q] = ys[match[b, q]]
         x_t = (1.0 - t[..., None]) * x0 + t[..., None] * y
         use_skip = self.p_encoder_skip > 0 and float(torch.rand(())) < self.p_encoder_skip
-        tokens = raw if use_skip else enc
+        # encoder skip: the encoder output stays in the graph (zero weight), so every parameter has a gradient
+        tokens = raw + 0.0 * enc.sum() if use_skip else enc
+        # rollout (a share of batches): the states the sampler reaches after its first steps, from the net itself,
+        # so every query (paired or not) is trained where the test puts it
+        roll = self.match == "prediction" and self.steps > 1 and self.p_rollout > 0 and float(torch.rand(())) < self.p_rollout
+        if roll:
+            j = int(torch.randint(1, self.steps, ()))
+            x_t, t = self.rollout(x0, enc, maps, frame, j)
         mask = None
         drop_rows = torch.zeros(batch_size, self.num_queries, dtype=torch.bool, device=dev)
-        if self.p_near_drop > 0:
-            drop_rows = torch.rand(batch_size, self.num_queries, device=dev) < self.p_near_drop
+        if self.p_near_drop > 0:                     # per image: all its queries, as the test's weak branch
+            drop_img = torch.rand(batch_size, device=dev) < self.p_near_drop
+            drop_rows = drop_img[:, None].expand(-1, self.num_queries)
             mask = self._near_mask(drop_rows)
         logits, cps = self._decode(x_t, t, tokens, maps, frame, mask)
         losses = {}
@@ -453,6 +485,7 @@ class FlowLaneHead(BezierFormerHead):
         losses["t_far"] = t[..., 3].mean().detach()
         losses["enc_skip"] = enc.new_tensor(float(use_skip))
         losses["near_drop"] = drop_rows.float().mean()
+        losses["rollout"] = enc.new_tensor(float(roll))
         offs = [layer.curve.last_offset_px for layer in self.layers]
         losses["step_off_px"] = torch.stack(offs).mean()
         return losses

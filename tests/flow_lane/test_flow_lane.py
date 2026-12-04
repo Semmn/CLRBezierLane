@@ -11,7 +11,7 @@ tools/clrbezier/fit_lane_prior.py.
 5. schedule: rolling (3, 3, 2, 2) over 3 steps, shared; the sampler ends with every control point at t = 1
 6. sampler: a control point stops moving once its t reaches 1; guidance w = 0 = the plain sampler; w > 0 changes
    the result for both weak branches; scores are the strong branch's
-7. near-field mask: masking one query's near reference points changes that query
+7. near-field mask: masking an image's near reference points changes its queries only
 8. training: finite losses, every parameter a gradient (also with encoder skip forced on)
 9. prior file: fit_gmm on synthetic lanes -> npz -> LanePrior; samples have the components' means; coverage of the
    fitted mixture above the fan prior's
@@ -165,11 +165,12 @@ with torch.no_grad():
     xs = head.prior.sample(2, 1.0)
     tt = torch.rand(2, 16, 4)
     rows = torch.zeros(2, 16, dtype=torch.bool)
-    rows[0, 3] = True
+    rows[0] = True
     a = head._decode(xs, tt, enc, maps, frame)[1][-1]
     b = head._decode(xs, tt, enc, maps, frame, head._near_mask(rows))[1][-1]
     changed = (a - b).abs().flatten(-2).amax(-1) > 0
-check("masking one query's near field changes that query (others only via self-attention)", bool(changed[0, 3]))
+check("masking image 0's near field changes its queries, not image 1's", bool(changed[0].all())
+      and not bool(changed[1].any()))
 check("near reference points = s 0 and 0.25 of 5", head.near_ref.tolist() == [True, True, False, False, False])
 
 print("8. training")
@@ -190,6 +191,26 @@ for forced in (0.0, 1.0):
         check("finite losses; every parameter a gradient", fin and not nog, str(nog[:5]))
         check("couple_frac 1 (N >= G: every GT lane has a start)", float(L["couple_frac"]) == 1.0)
 head.p_encoder_skip = 0.1
+
+print("8b. rollout and test noise")
+head.p_rollout = 1.0
+net.zero_grad()
+L = net.loss(x, samples)
+sum(v for k, v in L.items() if "loss" in k).backward()
+check("rollout batch: finite losses, every parameter a gradient", float(L["rollout"]) == 1.0
+      and all(bool(torch.isfinite(v).all()) for v in L.values())
+      and not [n for n, q in net.named_parameters() if q.grad is None])
+with torch.no_grad():
+    xr, tr = head.rollout(head.prior.sample(2, 1.0), *head._token_sets(net.extract_feat(x))[1:], 1)
+check("rollout after 1 step: t = the schedule's", torch.allclose(tr, head.schedule_t(1)[None, None].expand_as(tr)))
+head.p_rollout = 0.5
+net.eval()
+with torch.no_grad():
+    one = head.sample(net.extract_feat(x[:1]))["cps"][0]
+    two = head.sample(net.extract_feat(x))["cps"][0]
+check("test result of an image does not depend on the batch", torch.allclose(one[0], two[0], atol=1e-5))
+check("the prior is saved with the checkpoint", "bbox_head.prior.mu" in net.state_dict())
+net.train()
 
 print("9. prior file")
 rng = np.random.default_rng(0)
@@ -219,7 +240,7 @@ print("10. config errors")
 bad = [dict(flow_cfg=dict(steps=0)), dict(flow_cfg=dict(schedule="x")), dict(flow_cfg=dict(bogus=1)),
        dict(guide_cfg=dict(weak="x")), dict(guide_cfg=dict(near_frac=0.0)), dict(guide_cfg=dict(test_weak="x")),
        dict(flow_cfg=dict(time_patterns=dict(shared=0.0))), dict(flow_cfg=dict(match="x")),
-       dict(flow_cfg=dict(param="x")), dict(flow_cfg=dict(t_power=0.0))]
+       dict(flow_cfg=dict(param="x")), dict(flow_cfg=dict(t_power=0.0)), dict(flow_cfg=dict(p_rollout=2.0))]
 res = []
 for over in bad:
     try:

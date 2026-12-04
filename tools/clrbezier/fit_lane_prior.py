@@ -131,11 +131,20 @@ def main(argv=None):
     if not out:
         raise SystemExit("no --out and no flow_cfg.prior_file in the config")
     k = int(head.get("num_queries", 16))
+    # the head's GT: lanes shorter than loss_cfg.min_gt_len_px dropped (load_images reads these from curve_cfg)
+    lc = dict(head.get("loss_cfg") or {})
+    head = dict(head, curve_cfg=dict(gt_points=48, min_gt_len_px=float(lc.get("min_gt_len_px", 8.0))))
     images, img_h = load_images(cfg, args, head)
     scale = np.array([head["img_w"] - 1.0, img_h - 1.0])
     lanes = [ln / scale for img in images for ln in img]
     x = fit_bezier(np.stack(lanes))
-    w, mu, cov, ll = fit_gmm(x, k, iters=args.iters, seed=args.seed)
+    for attempt in range(5):                             # a component with (almost) no lanes: start again
+        w, mu, cov, ll = fit_gmm(x, k, iters=args.iters, seed=args.seed + attempt)
+        if w.min() * len(x) >= 20:
+            break
+        print(f"seed {args.seed + attempt}: a component holds {w.min() * len(x):.1f} lanes; refitting", flush=True)
+    else:
+        raise SystemExit("every fit left a component with fewer than 20 lanes: use more --images")
     order = np.argsort(mu[:, 0])
     w, mu, cov = w[order], mu[order], cov[order]
     report(x, w, mu, cov, float(fc.get("prior_sigma", 0.05)))

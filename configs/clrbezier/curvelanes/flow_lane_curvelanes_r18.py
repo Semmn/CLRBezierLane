@@ -76,7 +76,7 @@ model = dict(
             attn_samples=5,           # N_sample per reference point, head and scale (Table VI) (5)
             ffn_dim=1024,             # not in the paper (1024)
             dropout=0.1,              # not in the paper (0.1)
-            init_hidden=512,          # width of C_0's MLP, not in the paper (512)
+            init_hidden=512,          # unused here (FlowLaneHead has no C_0 MLP; kept as the pair's)
         ),
         loss_cfg=dict(
             n_dis=200,                # N_dis, points per curve in the Chamfer IoU (Table VI) (200)
@@ -97,8 +97,13 @@ model = dict(
             prior_sigma=0.05,         # fan prior's std (normalized), only without a prior file (0.05)
             prior_scale=1.0,          # x the prior noise of the training starts (1.0)
             couple_points=20,         # curve points of the start-to-GT pairing cost (20)
+            match="prediction",       # losses match each layer's predictions as the replica (loss_cfg.assign);
+                                      # "coupling": the fixed start-to-GT pairs ("prediction")
+            param="velocity",         # each layer's update x (1 - t) per control point; "x1": free ("velocity")
+            p_rollout=0.5,            # share of batches trained in the sampler's own states after 1 .. steps-1 steps
             time_patterns=dict(start=0.3, shared=0.3, independent=0.1, near_last=0.3),   # per-control-point noise
                                       # patterns; "start" = all t = 0, the state of the first sampling step
+            t_power=1.0,              # shared / independent t = U(0, 1) ** t_power (1.0)
             far_min=0.7,              # near_last: far control points' t ~ U(far_min, 1), half of them exactly 1 (0.7)
             steps=3,                  # Euler steps at test, each one decoder pass (3)
             schedule="rolling",       # "rolling": control point c done at step finish_steps[c]; "shared": all at the end
@@ -109,7 +114,7 @@ model = dict(
         guide_cfg=dict(
             weak="both",              # weak branches trained in: "encoder_skip", "near_drop", "both", None ("both")
             p_encoder_skip=0.1,       # share of training batches reading the backbone tokens, no encoder (0.1)
-            p_near_drop=0.1,          # share of queries whose curve attention ignores the near field (0.1)
+            p_near_drop=0.1,          # share of images whose queries ignore the near field in curve attention (0.1)
             near_frac=0.3,            # reference points with s < near_frac are the near field (s = 0, 0.25 of 5) (0.3)
             scale=0.0,                # guidance w at test; 0 = plain sampler; sweep eval-only (0.0)
             test_weak="encoder_skip", # the weak branch guidance uses at test ("encoder_skip")
