@@ -239,7 +239,7 @@ class FlowLaneHead(BezierFormerHead):
                 or min(self.finish_steps) < 1 or not 0.0 <= self.far_min < 1.0 or self.couple_points < 2
                 or self.t_power <= 0 or not 0.0 <= self.p_rollout <= 1.0):
             raise ValueError("FlowLaneHead flow_cfg: steps >= 1; schedule 'rolling' | 'shared'; finish_steps 4 ints "
-                             ">= 1; 0 <= far_min < 1; couple_points >= 2")
+                             ">= 1; 0 <= far_min < 1; couple_points >= 2; t_power > 0; 0 <= p_rollout <= 1")
         fan = self.fan_lines(self.num_queries)
         prior_file = fc.get("prior_file")
         self.prior = (LanePrior.from_file(prior_file, self.num_queries) if prior_file
@@ -340,9 +340,14 @@ class FlowLaneHead(BezierFormerHead):
     def rollout(self, x, tokens, maps, frame, steps):
         """The sampler's first `steps` steps (no guidance, no gradient) from x at t = 0: its states (x, t)."""
         t = torch.zeros(*x.shape[:2], 4, device=x.device)
-        for j in range(1, steps + 1):
-            x1 = self._decode(x, t, tokens, maps, frame)[1][-1]
-            x, t = self.euler(x, t, self.schedule_t(j)[None, None].expand_as(t), x1)
+        was = self.layers.training
+        self.layers.eval()                                   # decoder dropout off, as in the test sampler
+        try:
+            for j in range(1, steps + 1):
+                x1 = self._decode(x, t, tokens, maps, frame)[1][-1]
+                x, t = self.euler(x, t, self.schedule_t(j)[None, None].expand_as(t), x1)
+        finally:
+            self.layers.train(was)
         return x, t
 
     @torch.no_grad()
