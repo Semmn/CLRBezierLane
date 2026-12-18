@@ -139,9 +139,7 @@ class FlowCurveAttention(BezierCurveAttention):
             logit = logit + bias.float()[:, :, :, None, :, None]
         if mask is not None:
             logit = logit.masked_fill(mask[:, :, :, None, None, None], float("-inf"))
-        w = torch.softmax(logit.permute(0, 1, 4, 2, 3, 5).reshape(batch_size, num_q, H, num_k * L * S), dim=-1)
-        w_m = w.view(batch_size, num_q, H, num_k, L, S).permute(0, 1, 3, 2, 4, 5)
-        w_m = w_m.reshape(batch_size, num_q * num_k, H, L, S)
+        w_m = self.weights(logit)                    # attn_norm; a query never has every reference point masked
         ref_q = ref[:, :, :, None, None, :]
         grids = [frame.sample_grid(ref_q, off[:, :, :, m], mp).reshape(batch_size, num_q * num_k, H, S, 2)
                  for m, mp in enumerate(maps)]
@@ -155,9 +153,9 @@ class FlowCurveAttention(BezierCurveAttention):
 class FlowLayer(BezierFormerLayer):
     """BezierFormerLayer whose curve attention takes the noise-level bias and the near-field mask."""
 
-    def __init__(self, dim, sa_heads, num_maps, attn_heads, num_samples, ffn_dim, dropout):
-        super().__init__(dim, sa_heads, num_maps, attn_heads, num_samples, ffn_dim, dropout)
-        self.curve = FlowCurveAttention(dim, num_maps, attn_heads, num_samples)
+    def __init__(self, dim, sa_heads, num_maps, attn_heads, num_samples, ffn_dim, dropout, attn_norm="joint"):
+        super().__init__(dim, sa_heads, num_maps, attn_heads, num_samples, ffn_dim, dropout, attn_norm)
+        self.curve = FlowCurveAttention(dim, num_maps, attn_heads, num_samples, attn_norm)
 
     def forward(self, e, pe, ref, tokens, maps, frame, bias=None, mask=None):
         q = e + pe
@@ -196,7 +194,7 @@ class FlowLaneHead(BezierFormerHead):
         num_maps, drop = len(self.in_proj), float(dc.get("dropout", 0.1))
         self.layers = nn.ModuleList([
             FlowLayer(self.dim, int(dc.get("sa_heads", 8)), num_maps, int(dc.get("attn_heads", 8)),
-                      int(dc.get("attn_samples", 5)), int(dc.get("ffn_dim", 1024)), drop)
+                      int(dc.get("attn_samples", 5)), int(dc.get("ffn_dim", 1024)), drop, self.attn_norm)
             for _ in range(self.num_layers)])
         self.attn_heads = int(dc.get("attn_heads", 8))
         for layer in self.layers:

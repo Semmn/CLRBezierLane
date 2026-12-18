@@ -1,0 +1,26 @@
+1. weights
+PASS  joint = the previous code, bit for bit
+PASS  joint sums to 1 over k x l x s per query and head
+PASS  per_scale sums to 1 over k x s per query, head and scale  (max |sum - 1| 2.4e-07)
+PASS  per_scale = a softmax over k x s of that head and scale
+PASS  joint: masked reference points get zero weight, no NaN
+PASS  per_scale: masked reference points get zero weight, no NaN
+2. heads
+PASS  replica: default (no key) = joint, bit-identical
+PASS  replica: per_scale changes the output (same weights)
+PASS  replica: same parameter names and shapes (checkpoints load either way)
+PASS  replica: every layer carries the norm
+PASS  flow: default (no key) = joint, bit-identical
+PASS  flow: per_scale changes the output (same weights)
+PASS  flow: same parameter names and shapes (checkpoints load either way)
+PASS  flow: every layer carries the norm
+PASS  a bad attn_norm raises ValueError
+3. configs
+PASS  replica per_scale config differs from its pair only in attn_norm and cfg_name  (['cfg_name', 'model.bbox_head.dec_cfg.attn_norm'])
+PASS  flow per_scale config differs from its pair only in attn_norm and cfg_name  (['cfg_name', 'model.bbox_head.dec_cfg.attn_norm'])
+PASS  pairs state the default explicitly
+4. training step with per_scale
+PASS  replica: finite losses, every parameter a gradient  (loss 6.923)
+PASS  flow: finite losses, every parameter a gradient  (loss 4.022)
+
+20/20 passed

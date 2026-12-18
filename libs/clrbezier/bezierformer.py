@@ -160,13 +160,20 @@ class BezierFormerNet(SingleStageDetector):
 # ------------------------------------------------------------------ decoder
 class BezierCurveAttention(nn.Module):
     """Eq. 5: each query reads every map at num_samples offsets (in the map's cells) around each of its reference
-    points; offsets and weights are two MLPs of the encoded feature at the reference point on that map; one softmax
-    per head over reference points x maps x samples."""
+    points; offsets and weights are two MLPs of the encoded feature at the reference point on that map. attn_norm
+    "joint": one softmax per head over reference points x maps x samples (Deformable DETR's); "per_scale": one softmax
+    per head and map over reference points x samples (the paper, text after Eq. 5: the weights sum to 1 over k and s
+    for each head and scale)."""
 
-    def __init__(self, dim, num_maps, num_heads, num_samples):
+    NORMS = ("joint", "per_scale")
+
+    def __init__(self, dim, num_maps, num_heads, num_samples, attn_norm="joint"):
         super().__init__()
         if dim % num_heads:
             raise ValueError("BezierFormerHead dec_cfg.attn_heads must divide dim")
+        if attn_norm not in self.NORMS:
+            raise ValueError(f"BezierFormerHead dec_cfg.attn_norm must be one of {self.NORMS}, got {attn_norm!r}")
+        self.attn_norm = attn_norm
         self.heads, self.maps, self.samples = int(num_heads), int(num_maps), int(num_samples)
         self.c_h = dim // self.heads
         self.value_proj = nn.Linear(dim, dim)
@@ -187,6 +194,17 @@ class BezierCurveAttention(nn.Module):
             nn.init.xavier_uniform_(lin.weight)
             nn.init.zeros_(lin.bias)
 
+    def weights(self, logit):
+        """Attention logits [B, N, K, L, H, S] -> weights [B, N * K, H, L, S], normalized as attn_norm says."""
+        batch_size, num_q, num_k, L, H, S = logit.shape
+        if self.attn_norm == "joint":
+            w = torch.softmax(logit.permute(0, 1, 4, 2, 3, 5).reshape(batch_size, num_q, H, num_k * L * S), dim=-1)
+            w = w.view(batch_size, num_q, H, num_k, L, S).permute(0, 1, 3, 2, 4, 5)       # [B, N, K, H, L, S]
+        else:
+            w = torch.softmax(logit.permute(0, 1, 4, 3, 2, 5).reshape(batch_size, num_q, H, L, num_k * S), dim=-1)
+            w = w.view(batch_size, num_q, H, L, num_k, S).permute(0, 1, 4, 2, 3, 5)       # [B, N, K, H, L, S]
+        return w.reshape(batch_size, num_q * num_k, H, L, S)
+
     def forward(self, ref, tokens, maps, frame):
         """ref [B, N, K, 2] (px); tokens [B, T, D] -> [B, N, D]."""
         batch_size, num_q, num_k = ref.shape[:3]
@@ -202,14 +220,12 @@ class BezierCurveAttention(nn.Module):
         f = torch.stack(feats, dim=3)                                                  # [B, N, K, L, D]
         off = self.off_mlp(f).float().view(batch_size, num_q, num_k, L, H, S, 2)
         logit = self.w_mlp(f).float().view(batch_size, num_q, num_k, L, H, S)
-        w = torch.softmax(logit.permute(0, 1, 4, 2, 3, 5).reshape(batch_size, num_q, H, num_k * L * S), dim=-1)
-        w_m = w.view(batch_size, num_q, H, num_k, L, S).permute(0, 1, 3, 2, 4, 5)       # [B, N, K, H, L, S]
-        w_m = w_m.reshape(batch_size, num_q * num_k, H, L, S)
+        w_m = self.weights(logit)
         ref_q = ref[:, :, :, None, None, :]
         grids = [frame.sample_grid(ref_q, off[:, :, :, m], mp).reshape(batch_size, num_q * num_k, H, S, 2)
                  for m, mp in enumerate(maps)]
         a = _sample_maps(self.value_proj(tokens).view(batch_size, tokens.shape[1], H, self.c_h), maps, grids, w_m, H)
-        a = a.view(batch_size, num_q, num_k, dim).sum(2)                               # the softmax spans K
+        a = a.view(batch_size, num_q, num_k, dim).sum(2)                               # both norms span K
         with torch.no_grad():
             self.last_offset_px = off[:, :, :, 0].abs().mean() * maps[0].cell
         return self.out(a.to(tokens.dtype))
@@ -218,10 +234,10 @@ class BezierCurveAttention(nn.Module):
 class BezierFormerLayer(nn.Module):
     """Self-attention (PE on queries and keys) -> Bezier curve attention -> FFN, post-norm (Deformable DETR)."""
 
-    def __init__(self, dim, sa_heads, num_maps, attn_heads, num_samples, ffn_dim, dropout):
+    def __init__(self, dim, sa_heads, num_maps, attn_heads, num_samples, ffn_dim, dropout, attn_norm="joint"):
         super().__init__()
         self.sa = nn.MultiheadAttention(dim, sa_heads, dropout=dropout, batch_first=True)
-        self.curve = BezierCurveAttention(dim, num_maps, attn_heads, num_samples)
+        self.curve = BezierCurveAttention(dim, num_maps, attn_heads, num_samples, attn_norm)
         self.ffn = nn.Sequential(nn.Linear(dim, ffn_dim), nn.ReLU(inplace=True), nn.Dropout(dropout),
                                  nn.Linear(ffn_dim, dim))
         self.norms = nn.ModuleList([nn.LayerNorm(dim) for _ in range(3)])
@@ -252,7 +268,9 @@ class BezierFormerHead(BaseModule):
     (800 / 320), num_points (72, rows of the official layout).
     enc_cfg: num_layers (6), num_heads (8), num_points (4), ffn_dim (1024), dropout (0.1) (Deformable DETR's).
     dec_cfg: num_layers (6), sa_heads (8), ref_points (5), attn_heads (8), attn_samples (5), ffn_dim (1024),
-    dropout (0.1), init_hidden (512, C_0's MLP width).
+    dropout (0.1), init_hidden (512, C_0's MLP width), attn_norm ("joint": one softmax per head over reference points
+    x scales x samples, Deformable DETR's; "per_scale": one per head and scale over reference points x samples, Eq. 5
+    as the paper states it).
     loss_cfg: n_dis (200), width_px (10.0, e), cls_weight (1.0), loc_weight (1.0), len_weight (1.0), end_weight (1.0),
     focal_alpha (0.25), focal_gamma (2.0), min_gt_len_px (8.0, shorter GT lanes are dropped), assign ("simota": SimOTA
     top-1 as the paper; "hungarian": one-to-one on the same cost), cls_cost ("focal_diff": focal positive - negative,
@@ -267,7 +285,7 @@ class BezierFormerHead(BaseModule):
         for name, cfg, known in (
                 ("enc_cfg", ec, {"num_layers", "num_heads", "num_points", "ffn_dim", "dropout"}),
                 ("dec_cfg", dc, {"num_layers", "sa_heads", "ref_points", "attn_heads", "attn_samples", "ffn_dim",
-                                 "dropout", "init_hidden"}),
+                                 "dropout", "init_hidden", "attn_norm"}),
                 ("loss_cfg", lc, {"n_dis", "width_px", "cls_weight", "loc_weight", "len_weight", "end_weight",
                                   "focal_alpha", "focal_gamma", "min_gt_len_px", "assign",
                                   "cls_cost"})):
@@ -300,13 +318,14 @@ class BezierFormerHead(BaseModule):
         self.ref_points = int(dc.get("ref_points", 5))
         drop = float(dc.get("dropout", 0.1))
         hid = int(dc.get("init_hidden", 512))
+        self.attn_norm = str(dc.get("attn_norm", "joint"))
         self.query_embed = nn.Parameter(torch.zeros(self.num_queries, dim))                 # E_0
         self.init_mlp = _mlp([num_maps * dim, hid, hid, self.num_queries * 8])           # C_0 = MLP(X)
         self.register_buffer("t_ref", torch.linspace(0.0, 1.0, self.ref_points), persistent=False)
         self.pe_mlp = _mlp([self.ref_points * dim, dim, dim])                            # Eq. 3
         self.layers = nn.ModuleList([
             BezierFormerLayer(dim, int(dc.get("sa_heads", 8)), num_maps, int(dc.get("attn_heads", 8)),
-                              int(dc.get("attn_samples", 5)), int(dc.get("ffn_dim", 1024)), drop)
+                              int(dc.get("attn_samples", 5)), int(dc.get("ffn_dim", 1024)), drop, self.attn_norm)
             for _ in range(self.num_layers)])
         self.cls_heads = nn.ModuleList([nn.Linear(dim, 1) for _ in range(self.num_layers + 1)])
         self.reg_heads = nn.ModuleList([_mlp([dim, dim, dim, 8]) for _ in range(self.num_layers)])

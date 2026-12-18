@@ -87,6 +87,7 @@ model = dict(
             ffn_dim=1024,             # not in the paper (1024)
             dropout=0.1,              # not in the paper (0.1)
             init_hidden=512,          # width of C_0's MLP, not in the paper (512)
+            attn_norm="joint",        # one softmax per head over k x scales x s (Deformable DETR); the paper: "per_scale"
         ),
         loss_cfg=dict(
             n_dis=200,                # N_dis, points per curve in the Chamfer IoU (Table VI) (200)
