@@ -47,3 +47,18 @@ python tools/clrbezier/sweep_conf_eval.py $CFG --load-dump work_dirs/flow_points
 val split). Old dumps (before this change) carry no `curve_points`; `raw` then uses the y-sorted points.
 
 Not changed: `curvelanes_error_breakdown.py` and `lane_deviation.py` still score with the resample.
+
+## BezierFormer reproduction run (train, then sweep automatically)
+
+`configs/clrbezier/curvelanes/bezierformer_replica_paper_curvelanes_r18.py` = the per-scale replica plus every
+paper-stated item we had left out: per-scale attention softmax (Eq. 5), horizontal flip (Table VI;
+`dataset_curvelanes_clrbezier_flip.py`), dense Bezier output (`output="points"`), scored raw (`pred_format="raw"`,
+also for the validation every 3 epochs). Not a clean pair of any earlier run.
+
+```
+bash tools/clrbezier/train_then_sweep.sh configs/clrbezier/curvelanes/bezierformer_replica_paper_curvelanes_r18.py 7
+```
+
+After training it sweeps the last checkpoint three ways (`points` raw = the paper's protocol, `points` resample, and
+`rows` resample = our earlier protocol) and writes `WORK_DIR/sweep/best.txt`. `ALL_CKPTS=1` sweeps every kept epoch
+checkpoint (epochs 19 to 24), `ROWS=0` skips the rows pass, `SKIP_TRAIN=1` only sweeps.
