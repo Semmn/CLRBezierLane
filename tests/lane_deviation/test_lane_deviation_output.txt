@@ -1,0 +1,113 @@
+PASS  offset_profile: rotation about the far end, GT bottom first  (max err 6.66e-15)
+PASS  offset_profile: rotation about the far end, GT top first  (max err 6.66e-15)
+PASS  offset_profile: NaN where the prediction does not cover the GT arc
+PASS  offset_profile: ends 1.5 px short still cover u = 0 and 1  (u=0 2.94, u=1 0.06)
+PASS  lane_side: sides  (['left', 'right', 'left', 'left'])
+PASS  lane_side: entries  (['bottom', 'bottom', 'side', 'inside'])
+PASS  lane_side: flat lane has the larger angle from vertical
+PASS  lane_stats: a + b (1 - u) fit  (a 1.000 b 2.000)
+PASS  lane_stats: largest offset in the near third
+PASS  lane_stats: outward sign (left lane: right offset = inward)
+PASS  lane_stats: neighbour ratio = 3 / 10  (0.300)
+PASS  lane_stats: a constant offset has no location ('even')
+PASS  neighbour_gaps: right neighbour 10 px everywhere
+PASS  neighbour_gaps: left neighbour 15 px where it overlaps, NaN elsewhere
+PASS  best_gmm: two modes found  (K 2 means [-3.01  2.96] w [0.6 0.4])
+PASS  best_gmm: one mode for a normal sample  (K 1)
+PASS  bimodality coefficient: bimodal > 0.555 > normal  (0.904 / 0.354)
+PASS  end to end: groups / reasons  ({'00': 'tight', '01': 'loose', '02': 'absent', '10': 'low_score', '11': 'mislocalized'})
+PASS  end to end: profiles cover the GT ends (u = 0 and 1)  (B ends 2.38 0.01)
+PASS  end to end: rotation profile (loose lane)  (near 2.38 (want 2.40), far 0.01 (want 0))
+PASS  end to end: constant offset profile (mislocalized lane)  (median 2.20 (want 2.20))
+PASS  end to end: exact copy has ~0 offset  (max 0.000)
+PASS  end to end: right lane, outward = right; rotation dominates  (a 0.00 b 2.38)
+PASS  end to end: ego ranks / entries
+PASS  end to end: outputs written
+PASS  end to end: profiles.npz rows = GT lanes
+PASS  end to end: lanes.csv rows
+PASS  end to end: F1@50 / F1@75 equal the error breakdown's  (50.00 / 50.00)
+PASS  end to end: sweep-chosen threshold and 2 workers run  (thr 0.05, F1@50 66.67)
+====================================================================================================
+Lateral deviation along the GT lanes  2026-12-12 05:12:01
+  config: /home/user/clrbezierlane/configs/clrbezier/curvelanes/flow_lane_curvelanes_r18.py
+  dump: /tmp/<tmp>/dump.pkl (checkpoint synthetic)
+  images 2; GT lanes 5; without NMS at 0.50: P 66.67  R 40.00  F1@50 50.00  F1@75 25.00  (given; must equal curvelanes_error_breakdown.py at this threshold)
+  offsets: metric space (224 x 224, lane width 5 px), at 21 positions along the GT lane, only where the prediction covers it
+  groups: tight 1, loose 1, low_score 1, mislocalized 1, suppressed 0; no own prediction: absent 1, taken 0, capped 0
+
+A. lateral offset along the lane: median |offset|, eval px (2.5 = half the metric's lane width); u = 0 near (bottom) end .. 1 far end
+  group               n     0.0    0.1    0.2    0.3    0.4    0.5    0.6    0.7    0.8    0.9    1.0
+  tight               1    0.00   0.00   0.00   0.00   0.00   0.00   0.00   0.00   0.00   0.00   0.00
+  loose               1    2.38   2.15   1.91   1.67   1.43   1.19   0.96   0.72   0.48   0.24   0.01
+  low_score           1    0.00   0.00   0.00   0.00   0.00   0.00   0.00   0.00   0.00   0.00   0.00
+  mislocalized        1    2.20   2.20   2.20   2.20   2.20   2.20   2.20   2.20   2.20   2.20   2.20
+  90th percentile of |offset|:
+  tight                    0.00   0.00   0.00   0.00   0.00   0.00   0.00   0.00   0.00   0.00   0.00
+  loose                    2.38   2.15   1.91   1.67   1.43   1.19   0.96   0.72   0.48   0.24   0.01
+  low_score                0.00   0.00   0.00   0.00   0.00   0.00   0.00   0.00   0.00   0.00   0.00
+  mislocalized             2.20   2.20   2.20   2.20   2.20   2.20   2.20   2.20   2.20   2.20   2.20
+  share of the GT arc covered by the prediction (offsets are measured only there): tight 1.00, loose 1.00, low_score 1.00, mislocalized 1.00
+
+B. where each lane's largest offset is, and its profile fitted as a + b (1 - u)
+   a = offset at the far end (shift), b = what grows toward the near end (rotation about the far end)
+   even = |offset| varies by less than 0.5 eval px along the lane (no location); |b|>|a| among the lanes with max(|a|, |b|) >= 0.5 eval px
+  group           near%   mid%   far%  even%     |a|     |b|  |b|>|a|%  residual
+  tight             0.0    0.0    0.0  100.0    0.00    0.00       nan      0.00
+  loose           100.0    0.0    0.0    0.0    0.00    2.38     100.0      0.00
+  low_score         0.0    0.0    0.0  100.0    0.00    0.00       nan      0.00
+  mislocalized      0.0    0.0    0.0  100.0    2.20    0.00       0.0      0.00
+
+C. signed outward offset per third (+ = away from the ego vehicle), eval px: mean / median / share > 0
+  group                             near                     mid                     far
+  tight             0.00    0.00   100.0    0.00    0.00   100.0    0.00    0.00   100.0
+  loose             2.03    2.03   100.0    1.19    1.19   100.0    0.36    0.36   100.0
+  low_score        -0.00   -0.00     0.0    0.00    0.00   100.0    0.00    0.00   100.0
+  mislocalized      2.20    2.20   100.0    2.20    2.20   100.0    2.20    2.20   100.0
+
+D. is the signed outward offset multimodal? one value per lane and third (its mean in the third); bimodality coefficient (> 0.555 suggests two modes); 1-D Gaussian mixture with the best BIC (K <= 3, offsets within +-15 eval px)
+
+E. the near-third offset against the gap to the neighbouring GT lane on that side (lanes with a neighbour there)
+  group               n    >25%    >50%  median ratio
+  tight               1     0.0     0.0         0.000
+
+F. situations: recall@50 / @75, miss reasons (points of the bin's recall), and for the loose and mislocalized lanes the median rms offset in the near / far third (eval px) and the share whose largest offset is in the near third
+  by side of the image the lane is on (a left lane runs up and to the right)
+         bin    GT%   R@50   R@75 | absent misloc low_sc  taken |   near    far max@near%      n
+        left  60.00  33.33  33.33 |  33.33   0.00  33.33   0.00 |    nan    nan       nan      0
+       right  40.00  50.00   0.00 |   0.00  50.00   0.00   0.00 |   2.12   1.32      50.0      2
+
+  by ego rank: 1 = the lane next to the ego vehicle on its side (smallest angle from vertical)
+         bin    GT%   R@50   R@75 | absent misloc low_sc  taken |   near    far max@near%      n
+           1  80.00  50.00  25.00 |   0.00  25.00  25.00   0.00 |   2.12   1.32      50.0      2
+           2  20.00   0.00   0.00 | 100.00   0.00   0.00   0.00 |    nan    nan       nan      0
+
+  by where the near end is: the image bottom, an image side, or inside the image
+         bin    GT%   R@50   R@75 | absent misloc low_sc  taken |   near    far max@near%      n
+      bottom  80.00  50.00  25.00 |   0.00  25.00  25.00   0.00 |   2.12   1.32      50.0      2
+      inside  20.00   0.00   0.00 | 100.00   0.00   0.00   0.00 |    nan    nan       nan      0
+
+  by far-end height (y of the far end / image height; small = reaches the horizon)
+         bin    GT%   R@50   R@75 | absent misloc low_sc  taken |   near    far max@near%      n
+     0.4-0.5  60.00  66.67  33.33 |   0.00   0.00  33.33   0.00 |   2.04   0.43     100.0      1
+     0.5-0.6  40.00   0.00   0.00 |  50.00  50.00   0.00   0.00 |   2.20   2.20       0.0      1
+
+  by slant: sum|dx| / sum|dy| along the lane, network px (1 = 45 deg)
+         bin    GT%   R@50   R@75 | absent misloc low_sc  taken |   near    far max@near%      n
+          <1  80.00  50.00  25.00 |   0.00  25.00  25.00   0.00 |   2.12   1.32      50.0      2
+         1-2  20.00   0.00   0.00 | 100.00   0.00   0.00   0.00 |    nan    nan       nan      0
+
+  by vertical extent inside the crop / crop height
+         bin    GT%   R@50   R@75 | absent misloc low_sc  taken |   near    far max@near%      n
+     0.4-0.7  20.00   0.00   0.00 | 100.00   0.00   0.00   0.00 |    nan    nan       nan      0
+       >=0.7  80.00  50.00  25.00 |   0.00  25.00  25.00   0.00 |   2.12   1.32      50.0      2
+
+  by original image size
+         bin    GT%   R@50   R@75 | absent misloc low_sc  taken |   near    far max@near%      n
+   2560x1440 100.00  40.00  20.00 |  20.00  20.00  20.00   0.00 |   2.12   1.32      50.0      2
+
+  by GT lanes in the image
+         bin    GT%   R@50   R@75 | absent misloc low_sc  taken |   near    far max@near%      n
+         1-3 100.00  40.00  20.00 |  20.00  20.00  20.00   0.00 |   2.12   1.32      50.0      2
+
+
+29/29 passed
