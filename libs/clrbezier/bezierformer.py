@@ -39,8 +39,10 @@ DETR's defaults and listed in the design note.
 6. test (test_cfg.output): "rows" (default): the last layer's curve, bottom end first, through the official row
    layout (72 rows, blrnet.curve_to_rows) and CLRerHead's get_lanes / predictions_to_lanes, the same path and tools
    as every other run (the error breakdown and the threshold sweep read it); "points": out_points samples of the curve
-   inside the image as Lane points (BezierFormer's dense output; y made increasing for Lane's spline, so a curve that
-   turns back in y is cut there).
+   inside the image as Lane points (BezierFormer's dense output; sorted by y for Lane's x(y) spline, so a curve that
+   turns back in y folds onto itself there), with the samples in curve order in metadata["curve_points"]. CurvelanesMetric
+   resamples every lane's x(y) spline every 8 original px by default; its pred_format="raw" draws the head's points
+   as given (curve_points here), which is the paper's protocol.
 """
 import math
 
@@ -578,12 +580,13 @@ class BezierFormerHead(BaseModule):
                 p = p[(p[:, 0] >= 0) & (p[:, 0] < 1) & (p[:, 1] >= 0) & (p[:, 1] <= 1)]
                 if len(p) < 2:
                     continue
+                curve = p.copy()                       # curve order, for CurvelanesMetric pred_format="raw"
                 p = p[np.argsort(p[:, 1], kind="stable")]
                 p = p[np.concatenate([[True], np.diff(p[:, 1]) > 1e-6])]
                 if len(p) < 2:
                     continue
                 s = float(score[b, q])
-                lanes.append(Lane(points=p, metadata={"conf": s}) if cfg.as_lanes else p)
+                lanes.append(Lane(points=p, metadata={"conf": s, "curve_points": curve}) if cfg.as_lanes else p)
                 scores.append(s)
             all_lanes.append(lanes)
             all_scores.append(scores)

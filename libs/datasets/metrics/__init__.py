@@ -202,8 +202,19 @@ class CurvelanesMetric(BaseMetric):
     """
 
     def __init__(self, eval_width=224, eval_height=224, iou_thresh=0.5, lane_width=5,
-                 y_step=8, iou_thresholds=(0.5, 0.75), collect_device="cpu", prefix=None):
+                 y_step=8, iou_thresholds=(0.5, 0.75), pred_format="resample", collect_device="cpu",
+                 prefix=None):
         super().__init__(collect_device=collect_device, prefix=prefix)
+        # pred_format: how a predicted lane becomes the point list vega draws.
+        #   "resample" (default, curvelane branch): the lane's x(y) spline sampled every y_step
+        #     original pixels (convert_coords_laneatt), whatever points the head gave.
+        #   "raw": the head's own points, in their order (metadata["curve_points"] when the head
+        #     gives it, e.g. BezierFormerHead test_cfg.output="points"; else lane.points), mapped
+        #     to original pixels with consecutive duplicates dropped. With dense Bezier samples this
+        #     is BezierFormer's protocol (sampled curve points straight into LaneMetricCore).
+        if pred_format not in ("resample", "raw"):
+            raise ValueError("CurvelanesMetric pred_format must be 'resample' or 'raw'")
+        self.pred_format = pred_format
         self.eval_width = eval_width
         self.eval_height = eval_height
         self.iou_thresh = iou_thresh
@@ -239,6 +250,29 @@ class CurvelanesMetric(BaseMetric):
         return out
 
     @staticmethod
+    def convert_coords_raw(lanes, ori_shape, crop_offset):
+        """pred_format "raw": each lane's own points (metadata["curve_points"] if present, else
+        lane.points; x normalized by the width, y within the crop) as original-pixel dicts, in the
+        given order, consecutive duplicates dropped (vega's chord-length spline divides by the
+        segment length). Lanes with fewer than 2 points are dropped."""
+        ori_h, ori_w = float(ori_shape[0]), float(ori_shape[1])
+        offset = float(crop_offset[1])
+        out = []
+        for lane in lanes:
+            meta = getattr(lane, "metadata", None) or {}
+            pts = meta.get("curve_points")
+            pts = np.array(lane.points if pts is None else pts, dtype=np.float64).reshape(-1, 2)
+            xs = pts[:, 0] * ori_w
+            ys = pts[:, 1] * (ori_h - offset) + offset
+            keep = np.ones(len(xs), dtype=bool)
+            keep[1:] = np.hypot(np.diff(xs), np.diff(ys)) > 1e-6
+            xs, ys = xs[keep], ys[keep]
+            if len(xs) < 2:
+                continue
+            out.append([{"x": float(x), "y": float(y)} for x, y in zip(xs, ys)])
+        return out
+
+    @staticmethod
     def parse_anno(filename, formal=True):
         # curvelane-branch CurvelanesDataset.parse_anno
         anno_dir = filename.replace(".jpg", ".lines.txt")
@@ -258,9 +292,12 @@ class CurvelanesMetric(BaseMetric):
         for result in data_samples:
             meta = result["metainfo"]
             ori_shape = tuple(meta["ori_shape"])
-            lanes = self.crop_to_original(result["lanes"], ori_shape, meta["crop_offset"])
-            self.results.append(dict(filename=meta["filename"], ori_shape=ori_shape,
-                                     pred=self.convert_coords_laneatt(lanes, ori_shape)))
+            if self.pred_format == "raw":
+                pred = self.convert_coords_raw(result["lanes"], ori_shape, meta["crop_offset"])
+            else:
+                lanes = self.crop_to_original(result["lanes"], ori_shape, meta["crop_offset"])
+                pred = self.convert_coords_laneatt(lanes, ori_shape)
+            self.results.append(dict(filename=meta["filename"], ori_shape=ori_shape, pred=pred))
 
     def compute_metrics(self, results):
         """vega LaneMetricCore's F1 / precision / recall at ``iou_thresh`` (the

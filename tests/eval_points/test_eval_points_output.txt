@@ -1,0 +1,24 @@
+1. resample = before the switch
+PASS  default (resample) point lists identical to the old module  (4 lanes)
+2. raw
+PASS  raw uses curve_points in curve order, crop mapped  (100 pts)
+PASS  without curve_points -> lane.points; consecutive duplicates dropped; <2 pts dropped  ([2])
+3. errors
+PASS  bad pred_format raises
+4. head point_lanes
+PASS  point_lanes: curve_points = the out_points samples in curve order (y-reversing kept), Lane points y-sorted, lanes outside the image dropped  (OK 2)
+5. size of the difference (same curve as GT and as prediction)
+   slant |dx/dy|    n  IoU resample  IoU raw  <0.75 res  <0.75 raw
+             0.0   60         0.951    0.992       0.00       0.00
+             0.5   60         0.939    0.974       0.00       0.00
+             1.0   60         0.931    0.956       0.00       0.00
+             2.0   60         0.925    0.959       0.00       0.00
+             4.0   60         0.920    0.972       0.00       0.00
+             8.0   60         0.888    0.976       0.02       0.00
+PASS  raw IoU of a curve with itself >= resample on average (all slants)  (raw - resample per slant [0.041, 0.035, 0.025, 0.034, 0.052, 0.088])
+6. sweep_conf_eval dump round trip
+PASS  resample: metric on the rebuilt dump == metric on the direct output
+PASS  raw: metric on the rebuilt dump == metric on the direct output
+PASS  old 2-element dumps still load (no curve_points)
+
+9/9 passed

@@ -99,7 +99,10 @@ def _plain(v):
 
 
 def compact_result(result):
-    """One predict() output -> (metainfo, [(points [N,2] float64, score), ...])."""
+    """One predict() output -> (metainfo, [(points [N,2] float64, score[, curve_points]), ...]).
+
+    A lane whose metadata carries "curve_points" (BezierFormerHead test_cfg.output="points") keeps them as a third
+    element, so CurvelanesMetric(pred_format="raw") scores the same points as in a direct test run."""
     lanes = result["lanes"]
     scores = result.get("scores", [])
     per_lane = [lane_score(l) for l in lanes]
@@ -117,19 +120,29 @@ def compact_result(result):
         pts = getattr(lane, "points", lane)
         if hasattr(pts, "detach"):
             pts = pts.detach().cpu().numpy()
-        out.append((np.asarray(pts, dtype=np.float64), float(s)))
+        curve = (getattr(lane, "metadata", None) or {}).get("curve_points")
+        item = (np.asarray(pts, dtype=np.float64), float(s))
+        out.append(item if curve is None else item + (np.asarray(curve, dtype=np.float64),))
     meta = {k: _plain(v) for k, v in dict(result["metainfo"]).items()}
     return meta, out
+
+
+def _lane_meta(ln):
+    """metadata of a rebuilt lane: its score, and its curve-order points when the dump kept them."""
+    meta = {"conf": ln[1]}
+    if len(ln) > 2:
+        meta["curve_points"] = ln[2].copy()
+    return meta
 
 
 def filtered_samples(dump, threshold, lane_cls):
     """Rebuild predict()-style outputs keeping lanes with score >= threshold."""
     samples = []
     for meta, lanes in dump:
-        kept = [(p, s) for p, s in lanes if s >= threshold]
+        kept = [ln for ln in lanes if ln[1] >= threshold]
         samples.append(dict(
-            lanes=[lane_cls(points=p.copy(), metadata={"conf": s}) for p, s in kept],
-            scores=[s for _, s in kept],
+            lanes=[lane_cls(points=ln[0].copy(), metadata=_lane_meta(ln)) for ln in kept],
+            scores=[ln[1] for ln in kept],
             metainfo=meta,
         ))
     return samples
@@ -179,7 +192,7 @@ def sweep(dump, thresholds, metric_factory, lane_cls, metric_key=None, log=print
 
 def lanes_above(dump, t):
     """Lanes of the dump with score >= t (the ``lanes`` column of the reference sweep)."""
-    return sum(1 for _, lanes in dump for _, s in lanes if s >= t)
+    return sum(1 for _, lanes in dump for ln in lanes if ln[1] >= t)
 
 
 # ----------------------------------------------------------------------------
@@ -398,8 +411,8 @@ def culane_cache_supported(metric):
 def culane_fast_dump(dump, lane_cls):
     """fast_sweep's dump layout: [(sub_img_name, [Lane], scores)]."""
     return [(meta["sub_img_name"],
-             [lane_cls(points=p.copy(), metadata={"conf": s}) for p, s in lanes],
-             np.asarray([s for _, s in lanes], dtype=np.float64))
+             [lane_cls(points=ln[0].copy(), metadata={"conf": ln[1]}) for ln in lanes],
+             np.asarray([ln[1] for ln in lanes], dtype=np.float64))
             for meta, lanes in dump]
 
 
@@ -551,6 +564,9 @@ def main():
                     help="CurveLanes: images on which the cached evaluation is checked "
                          "against CurvelanesMetric before the sweep (0: skip)")
     from mmengine.config import DictAction
+    ap.add_argument("--pred-format", choices=["resample", "raw"], default=None,
+                    help="CurveLanes: CurvelanesMetric pred_format (resample = x(y) every y_step px, the default; "
+                         "raw = the head's own points, e.g. output=points Bezier samples); works with --load-dump")
     ap.add_argument("--cfg-options", nargs="+", action=DictAction,
                     help="key=value overrides, as in tools/test.py")
     args = ap.parse_args()
@@ -596,6 +612,12 @@ def main():
             print(f"saved the pass to {args.save_dump}")
     if args.max_images:
         print("[warn] --max-images evaluates against the FULL annotation set; numbers are not valid")
+    if args.pred_format:
+        # CurvelanesMetric pred_format, also on a loaded dump: one output="points" pass scores both ways
+        for e in (evaluator_cfg if isinstance(evaluator_cfg, (list, tuple)) else [evaluator_cfg]):
+            if "Curvelanes" in str(e.get("type", "")):
+                e["pred_format"] = args.pred_format
+        print(f"CurvelanesMetric pred_format = {args.pred_format}")
 
     from libs.utils.lane_utils import Lane
     factory = metric_factory_from(evaluator_cfg, args.metric_index)
