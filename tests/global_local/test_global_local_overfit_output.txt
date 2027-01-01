@@ -1,0 +1,31 @@
+1. training
+/home/user/clrbezierlane/tests/global_local/test_global_local_overfit.py:76: UserWarning: Converting a tensor with requires_grad=True to a scalar may lead to unexpected behavior.
+Consider using tensor.detach() first. (Triggered internally at /__w/pytorch/pytorch/torch/csrc/autograd/generated/python_variable_methods.cpp:820.)
+  print(f"it {it:4d}  total {float(tot):.3f}  " + "  ".join(f"{k} {float(L[k]):.3f}" for k in keys)
+it    0  total 18.781  loss_loc 1.012  ciou -0.012  match_frac 1.000  loss_local 0.538  loc_ciou_in 0.114  loc_ciou_out 0.462  loc_frac 0.406  loc_cover 0.600  loc_d_abs 23.695  (1 s)
+it   50  total 6.610  loss_loc 0.611  ciou 0.389  match_frac 1.000  loss_local 0.306  loc_ciou_in 0.361  loc_ciou_out 0.694  loc_frac 0.594  loc_cover 0.900  loc_d_abs 15.628  (24 s)
+it  100  total 8.720  loss_loc 0.805  ciou 0.195  match_frac 1.000  loss_local 0.219  loc_ciou_in 0.275  loc_ciou_out 0.781  loc_frac 0.562  loc_cover 0.800  loc_d_abs 15.518  (48 s)
+it  150  total 4.948  loss_loc 0.424  ciou 0.576  match_frac 1.000  loss_local 0.245  loc_ciou_in 0.353  loc_ciou_out 0.755  loc_frac 0.781  loc_cover 0.900  loc_d_abs 16.923  (71 s)
+it  200  total 6.515  loss_loc 0.610  ciou 0.390  match_frac 1.000  loss_local 0.244  loc_ciou_in 0.356  loc_ciou_out 0.756  loc_frac 0.750  loc_cover 0.800  loc_d_abs 14.480  (180 s)
+it  250  total 5.947  loss_loc 0.524  ciou 0.476  match_frac 1.000  loss_local 0.195  loc_ciou_in 0.395  loc_ciou_out 0.805  loc_frac 0.688  loc_cover 1.000  loc_d_abs 14.505  (203 s)
+it  300  total 6.973  loss_loc 0.532  ciou 0.468  match_frac 1.000  loss_local 0.236  loc_ciou_in 0.418  loc_ciou_out 0.764  loc_frac 0.812  loc_cover 1.000  loc_d_abs 13.840  (227 s)
+it  350  total 5.741  loss_loc 0.452  ciou 0.548  match_frac 1.000  loss_local 0.206  loc_ciou_in 0.508  loc_ciou_out 0.794  loc_frac 0.812  loc_cover 1.000  loc_d_abs 9.401  (249 s)
+it  400  total 6.102  loss_loc 0.543  ciou 0.457  match_frac 1.000  loss_local 0.242  loc_ciou_in 0.349  loc_ciou_out 0.758  loc_frac 0.750  loc_cover 0.900  loc_d_abs 15.976  (272 s)
+it  450  total 5.806  loss_loc 0.610  ciou 0.390  match_frac 1.000  loss_local 0.249  loc_ciou_in 0.335  loc_ciou_out 0.751  loc_frac 0.781  loc_cover 0.900  loc_d_abs 15.998  (294 s)
+it  500  total 5.604  loss_loc 0.517  ciou 0.483  match_frac 1.000  loss_local 0.207  loc_ciou_in 0.418  loc_ciou_out 0.793  loc_frac 0.688  loc_cover 1.000  loc_d_abs 12.724  (316 s)
+it  550  total 6.084  loss_loc 0.563  ciou 0.437  match_frac 1.000  loss_local 0.222  loc_ciou_in 0.481  loc_ciou_out 0.778  loc_frac 0.719  loc_cover 1.000  loc_d_abs 11.885  (339 s)
+it  599  total 6.991  loss_loc 0.596  ciou 0.404  match_frac 1.000  loss_local 0.216  loc_ciou_in 0.387  loc_ciou_out 0.784  loc_frac 0.625  loc_cover 0.900  loc_d_abs 15.254  (361 s)
+PASS  total loss falls below 50% of its start  (16.51 -> 5.64)
+PASS  loss_local falls below 60% of its start  (0.633 -> 0.205)
+PASS  last 50 steps: refined CIoU above the proposals' (training states)  (mean gain +0.350)
+2. local stage on shifted / tilted GT fits
+  proposals: CIoU 0.441, lateral 8.05 px
+  refined (w 0.0): CIoU 0.880, lateral 1.38 px
+  refined (w 0.5): CIoU 0.874, lateral 1.45 px
+PASS  refined CIoU above the proposals'  (0.441 -> 0.880)
+PASS  lateral error at least halved  (8.05 -> 1.38 px)
+3. end to end (reported)
+  global only   : best LaneIoU per GT lane 0.70 0.42 -0.62 -0.80 -0.74 0.65 0.27 0.73 -0.76 -0.73  (mean -0.087)
+  global + local: best LaneIoU per GT lane 0.93 0.67 -0.60 -0.79 -0.73 0.94 0.64 0.77 -0.77 -0.70  (mean 0.036)
+
+5/5 passed

@@ -289,9 +289,9 @@ class FlowLaneHead(BezierFormerHead):
             x = layer(x, pos, ref, maps, frame, None)
         return raw, x, maps, frame
 
-    def _decode(self, x, t, tokens, maps, frame, mask=None):
+    def _decode(self, x, t, tokens, maps, frame, mask=None, return_embed=False):
         """The decoder from state x [B, N, 4, 2] at noise levels t [B, N, 4]: per-layer logits and curves (the last =
-        x1_hat)."""
+        x1_hat); return_embed: also the last layer's query embeddings [B, N, D]."""
         batch_size = x.shape[0]
         tau = torch.matmul(t.float(), self.basis_ref.T)                                       # [B, N, K]
         temb = time_embed(tau, self.dim)                                                       # [B, N, K, D]
@@ -311,6 +311,8 @@ class FlowLaneHead(BezierFormerHead):
             logits.append(self.cls_heads[i](e).squeeze(-1).float())
             c = c_in + step * self.reg_heads[i](e).float().view(batch_size, self.num_queries, 4, 2)
             cps.append(c)
+        if return_embed:
+            return logits, cps, e
         return logits, cps
 
     def _near_mask(self, rows):
@@ -349,8 +351,9 @@ class FlowLaneHead(BezierFormerHead):
         return x, t
 
     @torch.no_grad()
-    def sample(self, feats, scale=None, steps=None, weak=None, return_path=False):
-        """Test-time sampler (module docstring). Returns dict(logits=[logit], cps=[x]) (+ path: the states)."""
+    def sample(self, feats, scale=None, steps=None, weak=None, return_path=False, return_ctx=False):
+        """Test-time sampler (module docstring). Returns dict(logits=[logit], cps=[x]) (+ path: the states; + ctx:
+        the encoded tokens, maps, frame and the last step's strong query embeddings, for a second stage)."""
         raw, enc, maps, frame = self._token_sets(feats)
         batch_size = enc.shape[0]
         gen = torch.Generator(device=enc.device)
@@ -362,11 +365,11 @@ class FlowLaneHead(BezierFormerHead):
         steps_saved = self.steps
         if steps is not None:
             self.steps = int(steps)
-        path, logit = [x], None
+        path, logit, emb = [x], None, None
         try:
             for j in range(1, self.steps + 1):
                 t_new = self.schedule_t(j)[None, None].expand_as(t)
-                logits, cps = self._decode(x, t, enc, maps, frame)
+                logits, cps, emb = self._decode(x, t, enc, maps, frame, return_embed=True)
                 x1, logit = cps[-1], logits[-1]
                 moving = t < 1.0
                 if w > 0:
@@ -383,6 +386,8 @@ class FlowLaneHead(BezierFormerHead):
         out = dict(logits=[logit], cps=[x])
         if return_path:
             out["path"] = path
+        if return_ctx:
+            out["ctx"] = dict(tokens=enc, maps=maps, frame=frame, embed=emb)
         return out
 
     def _forward(self, feats):
@@ -436,6 +441,11 @@ class FlowLaneHead(BezierFormerHead):
         return hungarian(cost)
 
     def loss(self, feats, batch_data_samples, *args, **kwargs):
+        return self.global_loss(feats, batch_data_samples)[0]
+
+    def global_loss(self, feats, batch_data_samples):
+        """The flow losses (loss()) and the context a second stage trains on: dict(tokens, maps, frame, gts, logit,
+        cps, embed) of the last decoder layer in this batch's training states."""
         raw, enc, maps, frame = self._token_sets(feats)
         batch_size, dev = enc.shape[0], enc.device
         gts = self.extract_gts(batch_data_samples, dev)                                  # px, bottom first
@@ -467,7 +477,7 @@ class FlowLaneHead(BezierFormerHead):
             drop_img = torch.rand(batch_size, device=dev) < self.p_near_drop
             drop_rows = drop_img[:, None].expand(-1, self.num_queries)
             mask = self._near_mask(drop_rows)
-        logits, cps = self._decode(x_t, t, tokens, maps, frame, mask)
+        logits, cps, emb = self._decode(x_t, t, tokens, maps, frame, mask, return_embed=True)
         losses = {}
         last = len(cps) - 1
         for i, (logit, c) in enumerate(zip(logits, cps)):
@@ -491,7 +501,8 @@ class FlowLaneHead(BezierFormerHead):
         losses["rollout"] = enc.new_tensor(float(roll))
         offs = [layer.curve.last_offset_px for layer in self.layers]
         losses["step_off_px"] = torch.stack(offs).mean()
-        return losses
+        ctx = dict(tokens=enc, maps=maps, frame=frame, gts=gts, logit=logits[-1], cps=cps[-1], embed=emb)
+        return losses, ctx
 
     def pair_loss(self, logit, cps, gts, match):
         """The replica's layer loss on the fixed pairs: focal classification (paired = positive) and, on the pairs,
