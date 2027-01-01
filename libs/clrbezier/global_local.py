@@ -365,6 +365,7 @@ class GlobalLocalFlowHead(FlowLaneHead):
             d1 = self.local_velocity(tokens, maps, frame, p, nrm, d, t, cond)
             if w > 0:
                 d1 = d1 + w * (d1 - self.local_velocity(tokens, maps, frame, p, nrm, d, t, null))
+                d1 = d1.clamp(-self.max_offset, self.max_offset)
             d = d + ((t_new - t) / (1.0 - t).clamp_min(1e-6))[..., None] * (d1 - d)
             t = t_new
         return self.refit(p, nrm, d)
