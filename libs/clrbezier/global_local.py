@@ -7,6 +7,11 @@ levels, the rolling 3-step sampler, its losses and logs. Its output curves are t
 scores (the local stage never scores).
 
 Local stage (this file), per proposal k:
+- Proposals in training (local_cfg.train_proposals). "sampler" (default): per batch the global stage's own test
+  sampler is run without gradient (decoder dropout off, random prior noise, no guidance), so the local stage trains on
+  the curves, scores and query embeddings it will get at test. "decoder": the last decoder layer's x1_hat in the
+  batch's training states (cheaper, but those states are mostly not the test's: high-t queries already sit on the GT,
+  start-pattern ones are far off, and the embedding carries the training time).
 - Frame. M arc points p_j = C_k(s_j), s_j uniform in [0, 1] (curve parameter, bottom end first), unit normals n_j
   (the tangent turned 90 degrees), in px of the input. The proposal is detached: the local stage never moves the
   global one, it only reads it.
@@ -17,23 +22,26 @@ Local stage (this file), per proposal k:
 - Features. A strip of W samples across the lane at each arc point, centred on the current state:
   p_j + (d_j + o_w) n_j, o_w in [-strip_half_px, strip_half_px], bilinear from the encoded tokens of local_cfg.levels
   (0 = stride 8, the finest map). So the network sees the paint where it currently believes the lane is and
-  around it, not the proposal's position.
+  around it, not the proposal's position. detach_tokens (default True): the strip reads the encoded tokens without
+  gradient, so the local loss trains the local network only and the global stage (backbone, encoder, decoder) gets
+  exactly the pair's gradients; False lets the local loss also train the backbone and the encoder.
 - Network. One token per arc point: linear(strip) + arc-index embedding + position sine + time embedding + state
   d_t / strip_half_px + the plan condition c_k; num_layers transformer layers along the lane (the M tokens of one
-  proposal; proposals are independent). Output: velocity v_j; d1_hat = d_t + (1 - t) strip_half_px v_j (the last
-  linear layer starts at zero, so an untrained local stage returns the proposal).
+  proposal; proposals are independent). Output: velocity v_j; d1_hat = d_t + (1 - t) strip_half_px v_j, clamped to
+  +-max_offset_px (the last linear layer starts at zero, so an untrained local stage returns the proposal).
 - Plan condition (guidance, design C). c_k = linear(global query embedding e_k) + linear(global score p_k); in
   training it is replaced by a learned null token with probability p_uncond per proposal, so the same network is
   also the unconditioned local model (strip paint only). At test, scale w > 0 runs both and uses
   d1 = d1(c) + w (d1(c) - d1(null)) (classifier-free guidance on the plan). w = 0 (default): one pass.
-  detach_cond (default True): the condition reads e_k and p_k without gradient, so the local loss never changes the
-  global stage.
+  detach_cond (default True): the condition reads e_k and p_k without gradient. With detach_cond and detach_tokens
+  (both default) the local loss reaches no global parameter.
 - Matching (geometric, not by score). For every proposal and GT lane, each arc point looks for the GT point on its
   normal line (|along the tangent| smallest, |across| <= max_offset_px); the arc point is covered when that point is
   within tol of the normal line. A proposal takes the GT lane with the smallest mean |d*| among those covering at
   least min_covered of its arc points; otherwise it gets no local target (no loss). Several proposals may take one
   GT lane (duplicates are the global stage's problem). Uncovered arc points inherit d* from the nearest covered one
-  (only to build d_t).
+  (only to build d_t); they enter the Bezier refit unsupervised, which the clamp bounds. max_offset_px should not
+  exceed strip_half_px, so every target lies inside the strip of the first step (d = 0).
 - Loss (lane level, no point-by-point term): the refined points are refitted as a cubic Bezier (least squares at
   the s_j), and the replica's Chamfer IoU (width e = loss_cfg.width_px) is taken between that curve on the covered
   parameter range [s_lo, s_hi] and the GT lane between the GT points the covered arc points found; loss_local =
@@ -44,7 +52,8 @@ Local stage (this file), per proposal k:
 
 Logs: loc_frac (share of proposals with a local target), loc_cover (share of GT lanes with at least one),
 loc_ciou_in / loc_ciou_out (CIoU of the proposal / of the refined curve against the GT segment, same range),
-loc_d_abs (mean |d*| px of the targets), loc_uncond (share of null-condition proposals)."""
+loc_d_abs (mean |d*| px of the targets), loc_uncond (share of null-condition proposals), loc_clamp (share of arc
+points whose d1_hat hit the clamp)."""
 
 import torch
 import torch.nn as nn
@@ -58,7 +67,8 @@ from .foveal_lane import sine_embed
 
 LOCAL_KEYS = {"arc_points", "strip_half_px", "strip_samples", "levels", "num_layers", "num_heads", "ffn_dim", "dropout",
               "steps", "noise_px", "sample_scale", "sample_seed", "max_offset_px", "min_covered", "cover_tol_px",
-              "p_uncond", "scale", "detach_cond", "loss_weight", "loss_points", "test_local"}
+              "p_uncond", "scale", "detach_cond", "detach_tokens", "train_proposals", "loss_weight", "loss_points",
+              "test_local"}
 
 
 def bezier_tangents(cps, s):
@@ -143,8 +153,9 @@ class GlobalLocalFlowHead(FlowLaneHead):
     """FlowLaneHead (global) + a local lateral flow per proposal (module docstring). local_cfg keys, all optional:
     arc_points (16), strip_half_px (24.0, px of the input), strip_samples (9), levels ((0,): encoded maps read by the
     strip, 0 = stride 8), num_layers (2), num_heads (4), ffn_dim (512), dropout (0.1), steps (2), noise_px (4.0),
-    sample_scale (0.0), sample_seed (0), max_offset_px (48.0), min_covered (0.5), cover_tol_px (3.0), p_uncond (0.1),
-    scale (0.0: CFG w on the plan at test), detach_cond (True), loss_weight (1.0), loss_points (64), test_local (True)."""
+    sample_scale (0.0), sample_seed (0), max_offset_px (32.0), min_covered (0.5), cover_tol_px (3.0), p_uncond (0.1),
+    scale (0.0: CFG w on the plan at test), detach_cond (True), detach_tokens (True), train_proposals ("sampler" |
+    "decoder"), loss_weight (1.0), loss_points (64), test_local (True)."""
 
     def __init__(self, local_cfg=None, **kwargs):
         lc = dict(local_cfg or {})
@@ -152,19 +163,21 @@ class GlobalLocalFlowHead(FlowLaneHead):
             raise ValueError(f"GlobalLocalFlowHead local_cfg: unknown keys {sorted(set(lc) - LOCAL_KEYS)}")
         super().__init__(**kwargs)
         self.arc_points = int(lc.get("arc_points", 16))
-        self.strip_half = float(lc.get("strip_half_px", 24.0))
-        self.strip_samples = int(lc.get("strip_samples", 9))
+        self.strip_half = float(lc.get("strip_half_px", 32.0))
+        self.strip_samples = int(lc.get("strip_samples", 11))
         self.levels = tuple(int(v) for v in lc.get("levels", (0,)))
         self.local_steps = int(lc.get("steps", 2))
         self.noise_px = float(lc.get("noise_px", 4.0))
         self.local_sample_scale = float(lc.get("sample_scale", 0.0))
         self.local_seed = int(lc.get("sample_seed", 0))
-        self.max_offset = float(lc.get("max_offset_px", 48.0))
+        self.max_offset = float(lc.get("max_offset_px", 32.0))
         self.min_covered = float(lc.get("min_covered", 0.5))
         self.cover_tol = float(lc.get("cover_tol_px", 3.0))
         self.p_uncond = float(lc.get("p_uncond", 0.1))
         self.local_scale = float(lc.get("scale", 0.0))
         self.detach_cond = bool(lc.get("detach_cond", True))
+        self.detach_tokens = bool(lc.get("detach_tokens", True))
+        self.train_proposals = str(lc.get("train_proposals", "sampler"))
         self.local_weight = float(lc.get("loss_weight", 1.0))
         self.loss_points = int(lc.get("loss_points", 64))
         self.test_local = bool(lc.get("test_local", True))
@@ -172,10 +185,11 @@ class GlobalLocalFlowHead(FlowLaneHead):
         if (self.arc_points < 4 or self.strip_samples < 1 or self.strip_half <= 0 or self.local_steps < 1
                 or not self.levels or min(self.levels) < 0 or max(self.levels) >= num_maps
                 or not 0.0 < self.min_covered <= 1.0 or not 0.0 <= self.p_uncond < 1.0 or self.max_offset <= 0
-                or self.loss_points < 2 or self.noise_px < 0):
+                or self.loss_points < 2 or self.noise_px < 0 or self.train_proposals not in ("sampler", "decoder")):
             raise ValueError("GlobalLocalFlowHead local_cfg: arc_points >= 4; strip_samples >= 1; strip_half_px > 0; "
                              f"steps >= 1; levels in [0, {num_maps}); 0 < min_covered <= 1; 0 <= p_uncond < 1; "
-                             "max_offset_px > 0; loss_points >= 2; noise_px >= 0")
+                             "max_offset_px > 0; loss_points >= 2; noise_px >= 0; train_proposals 'sampler' | "
+                             "'decoder'")
         self.local = LocalFlowNet(self.dim, self.arc_points, self.strip_samples, len(self.levels),
                                   int(lc.get("num_layers", 2)), int(lc.get("num_heads", 4)),
                                   int(lc.get("ffn_dim", 512)), float(lc.get("dropout", 0.1)))
@@ -205,7 +219,8 @@ class GlobalLocalFlowHead(FlowLaneHead):
         pos = (p / p.new_tensor([self.img_w, self.img_h])).reshape(-1, num_m, 2)
         v = self.local(strip.reshape(batch_size * num_q, num_m, -1), pos, t.reshape(-1),
                        (d / self.strip_half).reshape(-1, num_m), cond.reshape(batch_size * num_q, -1))
-        return d + (1.0 - t)[..., None] * self.strip_half * v.view(batch_size, num_q, num_m)
+        d1 = d + (1.0 - t)[..., None] * self.strip_half * v.view(batch_size, num_q, num_m)
+        return d1.clamp(-self.max_offset, self.max_offset)
 
     def refit(self, p, nrm, d):
         """Control points (normalized) of the cubic Bezier least-squares fit to p + d n (px) at the s_j."""
@@ -254,10 +269,32 @@ class GlobalLocalFlowHead(FlowLaneHead):
         return out
 
     # ------------------------------------------------------------------ training
+    @torch.no_grad()
+    def sampler_proposals(self, tokens, maps, frame):
+        """The global test sampler in a training step (no gradient, decoder dropout off, random prior noise, no
+        guidance): (curves, logits, last strong query embeddings)."""
+        batch_size = tokens.shape[0]
+        x = self.prior.sample(batch_size, self.sample_scale)
+        t = torch.zeros(batch_size, self.num_queries, 4, device=tokens.device)
+        was = self.layers.training
+        self.layers.eval()
+        try:
+            for j in range(1, self.steps + 1):
+                logits, cps, emb = self._decode(x, t, tokens, maps, frame, return_embed=True)
+                x, t = self.euler(x, t, self.schedule_t(j)[None, None].expand_as(t), cps[-1])
+        finally:
+            self.layers.train(was)
+        return x, logits[-1], emb
+
     def loss(self, feats, batch_data_samples, *args, **kwargs):
         losses, ctx = self.global_loss(feats, batch_data_samples)
         tokens, maps, frame, gts = ctx["tokens"], ctx["maps"], ctx["frame"], ctx["gts"]
-        cps = ctx["cps"].detach()
+        if self.train_proposals == "sampler":
+            cps, logit, emb = self.sampler_proposals(tokens.detach(), maps, frame)
+        else:
+            cps, logit, emb = ctx["cps"].detach(), ctx["logit"], ctx["embed"]
+        if self.detach_tokens:
+            tokens = tokens.detach()
         batch_size, num_q = cps.shape[:2]
         dev = cps.device
         p, tan, nrm = lane_frame(self._px(cps.float()), self.s_arc)
@@ -269,7 +306,6 @@ class GlobalLocalFlowHead(FlowLaneHead):
         t = torch.rand(batch_size, num_q, device=dev)
         d0 = torch.randn(batch_size, num_q, self.arc_points, device=dev) * self.noise_px
         d_t = (1.0 - t[..., None]) * d0 + t[..., None] * dstar
-        emb, logit = ctx["embed"], ctx["logit"]
         if self.detach_cond:
             emb, logit = emb.detach(), logit.detach()
         uncond = torch.rand(batch_size, num_q, device=dev) < self.p_uncond
@@ -300,6 +336,7 @@ class GlobalLocalFlowHead(FlowLaneHead):
             for k in ("loc_ciou_in", "loc_ciou_out", "loc_d_abs", "loc_cover"):
                 losses[k] = cps.new_tensor(0.0)
         losses["loc_frac"] = has.float().mean()
+        losses["loc_clamp"] = (d1.detach().abs() >= self.max_offset - 1e-4).float().mean()
         losses["loc_uncond"] = uncond.float().mean()
         return losses
 
@@ -324,7 +361,7 @@ class GlobalLocalFlowHead(FlowLaneHead):
         null = self.local.condition(emb, score, ~no).view(batch_size, num_q, -1) if w > 0 else None
         t = torch.zeros(batch_size, num_q, device=dev)
         for j in range(1, n_steps + 1):
-            t_new = torch.full_like(t, j / n_steps)
+            t_new = torch.full_like(t, j / n_steps)                  # d stays within +-max_offset_px (clamped d1)
             d1 = self.local_velocity(tokens, maps, frame, p, nrm, d, t, cond)
             if w > 0:
                 d1 = d1 + w * (d1 - self.local_velocity(tokens, maps, frame, p, nrm, d, t, null))

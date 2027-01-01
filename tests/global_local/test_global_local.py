@@ -11,7 +11,9 @@
    the global stage alone = FlowLaneHead's sampler on the same weights
 5. global stage unchanged: same seed and weights -> FlowLaneHead's losses bit for bit; a FlowLaneHead state dict
    loads with only local.* missing
-6. training: finite losses, every parameter a gradient (also with images without lanes)
+6. training: finite losses, every parameter a gradient (also with images without lanes); the local loss alone reaches
+   no global parameter (detach_tokens True) and does with detach_tokens False; train_proposals "decoder" runs; the
+   training proposals are the test sampler's
 7. guidance: w = 0 one pass; w > 0 changes the refined lanes once the network is not identity
 8. config errors
 """
@@ -26,6 +28,7 @@ import fnet_common as C  # noqa: E402
 fl = C.load(TREE)
 import torch  # noqa: E402
 import libs.clrbezier.bezierformer as bf  # noqa: E402
+import libs.clrbezier.flow_lane as fw  # noqa: E402
 import libs.clrbezier.global_local as gl  # noqa: E402
 
 torch.set_num_threads(4)
@@ -116,7 +119,7 @@ check("GT shifted 10 px along the normals -> d* = 10, all covered",
 check("covered range [0, 1]; GT segment = the whole GT", float(srange[0, 0]) == 0.0 and float(srange[0, 1]) == 1.0
       and segs[0].shape[0] >= 190)
 g_far = gt_shift(lambda s: 60.0 + 0.0 * s)
-check("beyond max_offset_px (60 > 48) -> no target", int(head.local_targets(p1, t1, n1, [g_far[None]])[0][2][0]) == -1)
+check("beyond max_offset_px (60 > 32) -> no target", int(head.local_targets(p1, t1, n1, [g_far[None]])[0][2][0]) == -1)
 g_part = g_a[120:]                                                          # far 40% only
 check("GT covering only the far 40% -> no target (min_covered 0.5)",
       int(head.local_targets(p1, t1, n1, [g_part[None]])[0][2][0]) == -1)
@@ -180,6 +183,44 @@ sum(v for k, v in L.items() if "loss" in k).backward()
 check("no GT lanes at all: loss_local 0, every parameter a gradient",
       float(L["loss_local"]) == 0.0 and not [n for n, q in net.named_parameters() if q.grad is None])
 
+print("6b. the local loss reaches no global parameter (detach_tokens, detach_cond); detach_tokens False does")
+with torch.no_grad():                        # the zero-initialized output blocks every gradient upstream of it
+    head.local.out[-1].weight.normal_(0, 0.01)
+for det in (True, False):
+    head.detach_tokens = det
+    net.zero_grad()
+    L = net.loss(x, samples)
+    L["loss_local"].backward()
+    glob = [n for n, q in net.named_parameters() if not n.startswith("bbox_head.local.")
+            and q.grad is not None and float(q.grad.abs().sum()) > 0]
+    loc = [n for n, q in net.named_parameters() if n.startswith("bbox_head.local.")
+           and q.grad is not None and float(q.grad.abs().sum()) > 0]
+    if det:
+        check("detach_tokens True: loss_local alone -> no global gradient, local gradients", not glob and loc, glob[:3])
+    else:
+        check("detach_tokens False: loss_local alone trains the encoder / backbone too",
+              any(n.startswith("bbox_head.enc.") for n in glob) and any(n.startswith("backbone.") for n in glob))
+head.detach_tokens = True
+head.train_proposals = "decoder"
+net.zero_grad()
+L = net.loss(x, samples)
+sum(v for k, v in L.items() if "loss" in k).backward()
+check("train_proposals decoder: finite, every parameter a gradient",
+      all(bool(torch.isfinite(v).all()) for v in L.values()) and not [n for n, q in net.named_parameters()
+                                                                      if q.grad is None])
+head.train_proposals = "sampler"
+with torch.no_grad():
+    head.eval()
+    tok, maps_, frame_ = head._token_sets(feats)[1:]
+    torch.manual_seed(3)
+    sp = head.sampler_proposals(tok, maps_, frame_)
+    head.sample_scale, keep = 0.0, head.sample_scale
+    sp0 = head.sampler_proposals(tok, maps_, frame_)
+    o0 = fw.FlowLaneHead.sample(head, feats)
+    head.sample_scale = keep
+check("training proposals = the test sampler (at the same start: component means)",
+      torch.allclose(sp0[0], o0["cps"][0]) and torch.allclose(sp0[1], o0["logits"][0]) and sp[0].shape == sp0[0].shape)
+
 print("7. guidance")
 net.eval()
 with torch.no_grad():
@@ -196,7 +237,7 @@ check("w 0.5 changes the refined lanes", not torch.allclose(r0, r1))
 
 print("8. config errors")
 bad = [dict(arc_points=2), dict(levels=(9,)), dict(min_covered=0.0), dict(p_uncond=1.0), dict(foo=1),
-       dict(strip_half_px=0.0)]
+       dict(strip_half_px=0.0), dict(train_proposals="gt")]
 errs = []
 for b in bad:
     try:

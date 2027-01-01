@@ -6,7 +6,8 @@
 # a null condition 10% of the time for classifier-free guidance on the plan (local_cfg.scale, eval-only). Lane-level
 # loss only (Chamfer IoU of the refitted Bezier on the covered range), proposals matched geometrically (no score).
 # Pair: flow_lane_curvelanes_r18.py (85.78 swept). Differences: the head type, local_cfg, cfg_name. One checkpoint
-# gives both numbers: --cfg-options model.bbox_head.local_cfg.test_local=False is the global stage alone.
+# gives both numbers: --cfg-options model.bbox_head.local_cfg.test_local=False is the global stage alone. The local
+# loss reaches no global parameter (detach_tokens, detach_cond), so the global stage trains as in the pair.
 # Needs the same prior file as the pair (flow_cfg.prior_file). Notes of the pair follow.
 # Flow-matching lane head (docs/flow_lane/flow_lane.md; YSY 2026-12-04: flow matching, Ideas 1 + 2 + 3 at once, then
 # break them down if it works): the BezierFormer replica (bezierformer_replica_simota_focalcost_curvelanes_r18.py,
@@ -132,8 +133,8 @@ model = dict(
         ),
         local_cfg=dict(
             arc_points=16,            # M arc points per proposal (uniform curve parameter) (16)
-            strip_half_px=24.0,       # strip half width across the lane, px of the 800 x 320 input (24.0)
-            strip_samples=9,          # W samples across the lane per arc point (9)
+            strip_half_px=32.0,       # strip half width across the lane, px of the 800 x 320 input (32.0)
+            strip_samples=11,         # W samples across the lane per arc point, 6.4 px apart (11)
             levels=(0,),              # encoded maps the strip reads: 0 = stride 8 ((0,))
             num_layers=2,             # transformer layers along the lane (2)
             num_heads=4,              # (4)
@@ -143,12 +144,15 @@ model = dict(
             noise_px=4.0,             # source noise around the proposal in training, px (4.0)
             sample_scale=0.0,         # x noise_px at test; 0 = start on the proposal (0.0)
             sample_seed=0,            # (0)
-            max_offset_px=48.0,       # GT points farther than this across the lane are not targets (48.0)
+            max_offset_px=32.0,       # GT points farther across are not targets; also the clamp of d (32.0)
             min_covered=0.5,          # a proposal needs a GT point on the normals of half its arc points (0.5)
             cover_tol_px=3.0,         # + half the GT point spacing: how close to the normal line counts (3.0)
             p_uncond=0.1,             # null plan condition in training, per proposal (0.1)
             scale=0.0,                # CFG w on the plan at test; sweep eval-only (0.0)
-            detach_cond=True,         # the local loss never reaches the global stage (True)
+            detach_cond=True,         # the condition (global embedding, score) is read without gradient (True)
+            detach_tokens=True,       # the strip reads the encoded map without gradient: the local loss trains
+                                      # only the local network, the global stage gets the pair's gradients (True)
+            train_proposals="sampler",  # train on the global test sampler's output (no grad) ("sampler")
             loss_weight=1.0,          # loss_local = weight x (1 - Chamfer IoU) (1.0)
             loss_points=64,           # curve / GT samples in that Chamfer IoU (64)
             test_local=True,          # False: the global stage alone (same checkpoint) (True)

@@ -7,7 +7,7 @@ PASS  refit(p, n, 0) = the proposal
 3. targets
 PASS  GT shifted 10 px along the normals -> d* = 10, all covered  (max |d* - 10| 0.000)
 PASS  covered range [0, 1]; GT segment = the whole GT
-PASS  beyond max_offset_px (60 > 48) -> no target
+PASS  beyond max_offset_px (60 > 32) -> no target
 PASS  GT covering only the far 40% -> no target (min_covered 0.5)
 PASS  GT covering the far 70% -> target, covered range starts near s 0.3  (range [0.3333333432674408, 1.0])
 PASS  two GT lanes -> the nearer (index 1, 10 px) is taken
@@ -24,10 +24,15 @@ PASS  lanes: finite losses, every parameter a gradient  ([])
 PASS  one image without lanes: finite losses, every parameter a gradient  ([])
 PASS  local logs present and in range
 PASS  no GT lanes at all: loss_local 0, every parameter a gradient
+6b. the local loss reaches no global parameter (detach_tokens, detach_cond); detach_tokens False does
+PASS  detach_tokens True: loss_local alone -> no global gradient, local gradients  ([])
+PASS  detach_tokens False: loss_local alone trains the encoder / backbone too
+PASS  train_proposals decoder: finite, every parameter a gradient
+PASS  training proposals = the test sampler (at the same start: component means)
 7. guidance
 PASS  trained-like local stage moves the lanes; w 0 = sample()
 PASS  w 0.5 changes the refined lanes
 8. config errors
-PASS  bad local_cfg raises ValueError  ([True, True, True, True, True, True])
+PASS  bad local_cfg raises ValueError  ([True, True, True, True, True, True, True])
 
-23/23 passed
+27/27 passed

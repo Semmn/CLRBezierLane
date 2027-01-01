@@ -18,14 +18,18 @@ is conditioned on the global plan, with classifier-free guidance on that conditi
 | job | where lanes are: coverage, extent, score | where exactly each proposal lies across the lane |
 | state | 4 Bezier control points per query | 16 signed normal offsets per proposal (px) |
 | source | GMM prior over control points | the proposal (+ N(0, 4 px) in training; exactly the proposal at test) |
-| features | curve attention on 4 encoded scales | a 9-sample strip across the lane at each arc point, stride-8 encoded map, centred on the current estimate |
+| proposals in training | - | the global test sampler run without gradient each batch (what the test gives it) |
+| features | curve attention on 4 encoded scales | an 11-sample strip (+-32 px) across the lane at each arc point, stride-8 encoded map (read without gradient), centred on the current estimate |
 | steps at test | 3 (rolling) | 2 |
 | condition | image | image strip + plan c_k = (global embedding, score); null 10% in training |
 | loss | the replica's (focal + CIoU + length + endpoint, SimOTA) | 1 - Chamfer IoU of the refitted Bezier vs the GT segment, on the covered range only |
 | matching | SimOTA on predictions | geometric: the GT lane on the proposal's normals (no score) |
 
-The local stage never scores and never changes the global stage (proposals and condition are detached), so the
-global numbers are those of FlowLaneHead trained in the same run, and one checkpoint gives both.
+The local stage never scores, and its loss reaches no global parameter (proposals, condition and strip tokens are
+detached; `detach_tokens=False` lets it train the backbone and encoder too), so the global stage trains exactly as
+FlowLaneHead in the pair, and one checkpoint gives both numbers. Offsets are clamped to +-32 px (= the targets'
+range = the strip's half width). Training cost: one extra no-gradient pass of the global sampler per batch (3
+decoder passes, no encoder).
 
 ## Run
 
